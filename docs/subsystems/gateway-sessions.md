@@ -214,6 +214,22 @@ glance is never saved in the index (`savable`) nor taken by a refresh as a
 parse (`parsed`). See
 [`internal/sessions/manage_quick.go`](../../internal/sessions/manage_quick.go),
 `TestManageAnswersBeforeFirstReads` and `sessions-pending-fill.test.cjs`.
+
+For Codex, [`codexBody`](../../internal/sessions/codex.go) pairs a
+`task_started` with its own `task_complete` by turn ID. A session carries
+`quota_interrupted: true` when that last turn ended with
+`error.codex_error_info` equal to `usage_limit_exceeded`. A retry, a switch
+of account and an account's allowance changing leave the result to the
+turn's final event. A new turn clears the mark as it starts. An abort
+closes the turn, and a fork skips turns known to belong to its parent.
+An interrupted Goal with no other title uses its objective.
+
+The session index keeps the turn across app restarts. Codex parser
+version 4 reads older Codex entries again. [`assembleListed`](../../internal/sessions/sessions.go)
+joins the segments in order and withholds an old mark while a newer
+segment awaits a full read. See `TestCodexQuotaInterruption`,
+`TestCodexQuotaInterruptionBelongsToItsTurn` and `TestInterruptedCodexGoalHasAName`.
+
 A file being written (changed within the hour, `workingRevision`) keeps
 what its reads have seen on disk with where they stopped, so after a
 restart the next line it gains is read on from there, not from its first

@@ -41,6 +41,7 @@ func richCache(t *testing.T) cacheFile {
 	}
 	files := map[string]*state{"/full": full, "/nil": nil, "/empty": {}, "/k\x00e\"y": {Agent: "codex", Size: 1},
 		"/sub": {Agent: "claude", AgentOnly: &AgentOnly{Task: "look", TaskRead: true}}, "/buddy": {Agent: "workbuddy", AgentOnly: &AgentOnly{BuddyMsg: &BuddyMsg{Msg: "m"}}}}
+	files["/quota"] = &state{Agent: "codex", AgentOnly: &AgentOnly{CodexTurn: &codexTurn{ID: "run", Started: true, Ended: true, Quota: true, Goal: "test"}}}
 	for i := range 3000 {
 		files[fmt.Sprintf("/s/%04d.jsonl", i)] = &state{Size: int64(i), Cwd: strings.Repeat("d", i%300), Title: "t", Start: at, Last: at.Add(time.Duration(i) * time.Second),
 			Models: named[Tokens]{{"m", Tokens{Input: i}}}, Days: named[*day]{{"2026-10-24", &day{Models: named[Tokens]{{"m", Tokens{Input: i}}}}}}}
@@ -140,7 +141,7 @@ func TestCacheBinaryKnowsEveryField(t *testing.T) {
 		want []string
 	}{
 		{state{}, []string{"Agent", "Codex", "parsePath", "Claude", "Head", "HeadSize", "CdRead", "ContentHash", "Size", "Mod", "Off", "ID", "CodexIdentity", "Cwd", "Title", "Start", "Last", "Models", "Days", "Entry", "AgentOnly", "Model", "Provider", "StateMore"}},
-		{AgentOnly{}, []string{"Task", "TaskRead", "SubMeta", "BuddyMsg"}},
+		{AgentOnly{}, []string{"Task", "TaskRead", "SubMeta", "CodexTurn", "BuddyMsg"}},
 		{BuddyMsg{}, []string{"Msg", "MsgModel", "MsgUse", "MsgDay"}},
 		{day{}, []string{"Models", "Active", "Hours", "Prompts", "Replies", "Tools", "Skills", "Peaks"}},
 		{Tokens{}, []string{"Input", "Output", "CacheRead", "CacheWrite", "CacheWrite1h"}},

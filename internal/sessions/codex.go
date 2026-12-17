@@ -104,6 +104,9 @@ var (
 	cxRecord           = []byte(`"type":"token_usage_record"`)
 	cxCompacted        = []byte(`"type":"compacted"`)
 	cxCount            = []byte(`"type":"token_count"`)
+	cxComplete         = []byte(`"type":"task_complete"`)
+	cxAborted          = []byte(`"type":"turn_aborted"`)
+	cxGoal             = []byte(`"type":"thread_goal_updated"`)
 	cxSettings         = []byte(`"type":"thread_settings_applied"`)
 	cxUserMsg          = []byte(`"type":"user_message"`)
 	cxUserRole         = []byte(`"role":"user"`)
@@ -169,9 +172,9 @@ func codexHead(s *state, b []byte, main bool) bool {
 		return true
 	case string(top) == "event_msg":
 		switch string(p) {
-		case "token_count", "task_started", "thread_settings_applied":
+		case "token_count", "task_started", "task_complete", "turn_aborted", "thread_settings_applied":
 			return true
-		case "user_message":
+		case "user_message", "thread_goal_updated":
 			return s.Title == ""
 		case "sub_agent_activity":
 			return bytes.Contains(h, cxStartedKind)
@@ -704,6 +707,37 @@ func cxCompactionIn(b []byte) cxCompaction {
 	return p
 }
 
+// A rollout can span files. A completion at the head of a segment
+// counts only if an earlier segment has the matching open turn.
+type codexTurn struct {
+	ID      string `json:"id,omitempty"`
+	Goal    string `json:"goal,omitempty"`
+	Started bool   `json:"started,omitempty"`
+	Ended   bool   `json:"ended,omitempty"`
+	Quota   bool   `json:"quota,omitempty"`
+}
+
+func (s *state) ownCodexTurn() *codexTurn {
+	o := s.ownOnly()
+	if o.CodexTurn == nil {
+		o.CodexTurn = &codexTurn{}
+	}
+	return o.CodexTurn
+}
+
+func (turn codexTurn) followedBy(next *codexTurn) codexTurn {
+	if next == nil {
+		return turn
+	}
+	if next.Started {
+		return *next
+	}
+	if next.Ended && turn.Started && !turn.Ended && turn.ID == next.ID {
+		turn.Ended, turn.Quota = true, next.Quota
+	}
+	return turn
+}
+
 // codexBody reads a line codexHead let through.
 func codexBody(s *state, b []byte, main bool) {
 	at := tsAt(b[:min(len(b), 256)], false)
@@ -720,6 +754,7 @@ func codexBody(s *state, b []byte, main bool) {
 	}
 	want := s.ID == "" && bytes.Contains(b, cxMeta) ||
 		bytes.Contains(b, cxTurn) || bytes.Contains(b, cxCount) || bytes.Contains(b, cxRecord) || bytes.Contains(b, cxCompacted) || bytes.Contains(b, cxStarted) || bytes.Contains(b, cxSettings) ||
+		bytes.Contains(b, cxComplete) || bytes.Contains(b, cxAborted) || bytes.Contains(b, cxGoal) ||
 		s.Title == "" && bytes.Contains(b, cxUserMsg) || (main || s.Title == "") && bytes.Contains(b, cxUserRole) ||
 		bytes.Contains(b, cxSpawnAgent) || (bytes.Contains(b, cxSubAgentActivity) || bytes.Contains(b, cxSubAgentEvent)) && bytes.Contains(b, cxStartedKind)
 	if !want {
@@ -791,9 +826,30 @@ func codexBody(s *state, b []byte, main bool) {
 		if s.Cwd == "" {
 			s.Cwd = p.Cwd
 		}
+	case l.Type == "event_msg" && p.Type == "thread_goal_updated":
+		// A Goal can run before the user types any prompt.
+		if s.Title == "" && s.ID != "" && gjson.GetBytes(b, "payload.threadId").String() == s.ID {
+			s.ownCodexTurn().Goal = title(gjson.GetBytes(b, "payload.goal.objective").String())
+		}
 	case l.Type == "event_msg" && p.Type == "task_started":
-		codexState(s).context("", p.TurnID, "")
-		codexState(s).Pending = 0
+		c := codexState(s)
+		c.context("", p.TurnID, "")
+		c.Pending = 0
+		// A fork can start with a copy of its parent's interrupted turn.
+		if !c.CopiedTurns[p.TurnID] {
+			turn := s.ownCodexTurn()
+			*turn = codexTurn{ID: p.TurnID, Started: true, Goal: turn.Goal}
+		}
+	case l.Type == "event_msg" && (p.Type == "task_complete" || p.Type == "turn_aborted"):
+		// Only Codex's final error settles the turn. A request can
+		// hit a limit and succeed on another account in the same turn.
+		turn := s.ownCodexTurn()
+		if turn.Ended || turn.Started && p.TurnID != "" && p.TurnID != turn.ID {
+			return
+		}
+		turn.ID, turn.Ended = p.TurnID, true
+		turn.Quota = p.Type == "task_complete" && p.TurnID != "" &&
+			gjson.GetBytes(b, "payload.error.codex_error_info").String() == "usage_limit_exceeded"
 	case l.Type == "event_msg" && p.Type == "thread_settings_applied":
 		if p.Settings.Model != "" {
 			s.Model = p.Settings.Model

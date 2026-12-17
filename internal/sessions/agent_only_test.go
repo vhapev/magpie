@@ -12,7 +12,7 @@ import (
 // a cache reads the same on either side of the move.
 func TestSubagentFieldsKeepTheirKeys(t *testing.T) {
 	meta := &ccSubMeta{AgentType: "Explore", Description: "d"}
-	b, err := json.Marshal(moreBlob{nil, "look", true, meta})
+	b, err := json.Marshal(moreBlob{Task: "look", TaskRead: true, SubMeta: meta})
 	if err != nil {
 		t.Fatal(err)
 	}

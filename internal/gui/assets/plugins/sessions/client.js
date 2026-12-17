@@ -21,6 +21,7 @@ magpie.plugin("sessions", (ctx) => {
   let agent = "";
   try { agent = localStorage.getItem("magpie.sessionsAgent") || ""; } catch {}
   let query = "";
+  let quotaOnly = false;
   // ownWords searches only what the user typed in each turn, not the system
   // prompt, the history sent again, replies, tool output or the calls an
   // agent makes for itself (choco9527 on Discord: a team's 12.7k gateway
@@ -150,7 +151,7 @@ magpie.plugin("sessions", (ctx) => {
   const SM_LOAD = 500;
   let everyOf = "";  // the agent whose every session is asked for
   let olderBusy = false;
-  const askAll = (a) => !!query.trim() || (!!a && everyOf === a);
+  const askAll = (a) => !!query.trim() || (quotaOnly && a === "codex") || (!!a && everyOf === a);
   const manageURL = (a, n, from) => "sessions/manage?agent=" + encodeURIComponent(a) +
     (askAll(a) ? "" : "&limit=" + Math.max(SM_LOAD, n || 0) + (from ? "&offset=" + from : ""));
   const sessionsOf = (d) => (d?.sessions || []).map((s) => ({ ...s, models: s.models || [] }));
@@ -227,14 +228,14 @@ magpie.plugin("sessions", (ctx) => {
   let fillT = 0;
   function fillSoon() {
     clearTimeout(fillT);
-    if (!data?.sessions?.some((s) => s.pending)) return;
+    if (!data?.quotaPending && !data?.sessions?.some((s) => s.pending)) return;
     const n = loading, was = data.agent;
     fillT = setTimeout(async () => {
       if (n !== loading || view !== "sessions") return;
       let d;
       try { d = await api(manageURL(was, data.sessions.length)); } catch { return fillSoon(); }
       if (n !== loading || !data || data.agent !== was || d?.agent !== was) return;
-      data = { ...data, ...d, agents: d?.agents || [], sessions: sessionsOf(d), trash: d?.trash || [], agent: was };
+      data = { ...d, agents: d.agents || [], sessions: sessionsOf(d), trash: d.trash || [], agent: was };
       if (view === "sessions" && !trashOn) redrawList(); // the pages shown stay
       fillSoon();
     }, 1500);
@@ -287,7 +288,8 @@ magpie.plugin("sessions", (ctx) => {
         const have = new Set(data.sessions.map((s) => s.id));
         sessions = [...data.sessions, ...rows.filter((s) => !have.has(s.id))];
       }
-      data = { ...data, agents: d.agents || data.agents, sessions, total: d.total, more: !!d.more };
+      data = { ...data, agents: d.agents || data.agents, sessions, total: d.total, more: !!d.more,
+        quotaInterrupted: d.quotaInterrupted, quotaPending: d.quotaPending };
     }
     if (view === "sessions" && !trashOn) redrawList();
     fillSoon();
@@ -304,6 +306,7 @@ magpie.plugin("sessions", (ctx) => {
   // its details, brought into sight once it is drawn; with no id, the page
   // on that agent (or as it was). The reader's click is what moves the view.
   function reveal(s, e) {
+    quotaOnly = false;
     if (s.agent && s.agent !== agent) {
       agent = s.agent;
       try { localStorage.setItem("magpie.sessionsAgent", agent); } catch {}
@@ -345,7 +348,8 @@ magpie.plugin("sessions", (ctx) => {
   const hitOf = (s) => search()?.hits.get(s.id);
   const shown = () => {
     const q = query.trim().toLowerCase();
-    const list = data?.sessions || [];
+    const rows = data?.sessions || [];
+    const list = quotaOnly ? rows.filter((s) => s.quota_interrupted) : rows;
     return q ? list.filter((s) => hitOf(s) || [s.title, s.cwd, s.id, ...(s.models || []).map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))) : list;
   };
 
@@ -540,6 +544,7 @@ magpie.plugin("sessions", (ctx) => {
 
   function chooseAgent(name) {
     if (name === data.agent && !trashOn) return;
+    quotaOnly = false;
     trashOn = false;
     selecting = false;
     agent = name;
@@ -1154,6 +1159,10 @@ magpie.plugin("sessions", (ctx) => {
   function redrawList() {
     const tree = page.querySelector(".sm-tree");
     if (!tree || !data) return;
+    if (quotaOnly && !data.quotaInterrupted && !data.quotaPending) {
+      quotaOnly = false;
+      picked.clear();
+    }
     const bar = page.querySelector(".sm-bar");
     if (bar) bar.replaceWith(selectBar());
     const list = shown();
@@ -1184,15 +1193,30 @@ magpie.plugin("sessions", (ctx) => {
     tree.replaceChildren();
     folderBoxes.clear();
     folderFolds.clear();
+    if (data.quotaInterrupted || quotaOnly) {
+      const label = el("label", "sm-quota-filter");
+      const filter = el("input", "sm-check");
+      filter.type = "checkbox";
+      filter.checked = quotaOnly;
+      filter.onchange = () => {
+        quotaOnly = filter.checked;
+        picked.clear();
+        drawnIn.clear();
+        if (quotaOnly && data.more) load(data.agent);
+        else redrawList();
+      };
+      label.append(filter, t("Only sessions stopped at the quota limit ({n})", { n: data.quotaInterrupted || 0 }));
+      tree.append(label);
+    }
     const note = searchNote();
     if (note) tree.append(note);
-    const others = elseBox();
+    const others = quotaOnly ? null : elseBox();
     if (!list.length) {
-      if (!search()?.busy) tree.append(el("div", "empty-state", query ? t("No session matches.") : t("No sessions yet")));
+      if (!search()?.busy) tree.append(el("div", "empty-state", query || quotaOnly ? t("No session matches.") : t("No sessions yet")));
       if (others) tree.append(others);
       return;
     }
-    const q = query.trim();
+    const q = query.trim() || quotaOnly;
     // the projects in one list, the folders apps and the system made
     // folded under them, and the folders agents made one session each
     // (DRAFTS) after the projects: they are no projects, but the reader
@@ -1567,6 +1591,7 @@ magpie.plugin("sessions", (ctx) => {
       p.title = t("Made with {from}: Codex's history lists only {to}'s sessions now", { from: s.provider, to: s.uses_provider });
       sub.prepend(p, " ");
     }
+    if (s.quota_interrupted) sub.prepend(el("span", "sm-quota", t("Stopped at quota limit")), " ");
     who.append(sub);
     // a draft session's folder is a name its agent made: the row says
     // nothing of it otherwise (the group of them is one)
@@ -1668,7 +1693,7 @@ magpie.plugin("sessions", (ctx) => {
     if (branches) words.push(t(branches === 1 ? "{n} branch" : "{n} branches", { n: branches }));
     if (n || !branches) words.push(t(n === 1 ? "{n} subagent" : "{n} subagents", { n }));
     const draw = () => {
-      const open = subsOpen.has(k) || (!!query.trim() && kids.length > 0);
+      const open = subsOpen.has(k) || ((quotaOnly || !!query.trim()) && kids.length > 0);
       const fold = el("button", "fold sm-subs-fold");
       fold.type = "button";
       fold.setAttribute("aria-expanded", String(open));

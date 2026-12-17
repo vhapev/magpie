@@ -25,7 +25,7 @@ const all = Array.from({ length: N }, (_, i) => ({
 const agents = [{ agent: "claude", name: "Claude Code", icon: "claudecode-color", count: N, deletable: true }];
 const words = { en: "Show older sessions", zh: "显示更早的会话" };
 
-function serve(lang, asked) {
+function serve(lang, asked, history) {
   return async (route) => {
     const url = new URL(route.request().url());
     const json = (data) => route.fulfill({ json: data });
@@ -38,6 +38,7 @@ function serve(lang, asked) {
     if (url.pathname === "/api/sessions/manage") {
       const limit = Number(url.searchParams.get("limit")) || 0, offset = Number(url.searchParams.get("offset")) || 0;
       asked.push({ limit, offset });
+      if (history) return json(history(limit, offset));
       const end = limit ? Math.min(N, offset + limit) : N;
       return json({ agents, agent: "claude", sessions: all.slice(offset, end), total: N, more: end < N, trash: [] });
     }
@@ -51,6 +52,61 @@ function serve(lang, asked) {
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
+    test(`${engine} ${lang}: a quota interruption beyond the first page can be found`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const width = lang === "zh" ? 380 : 1000;
+      const page = await browser.newPage({ viewport: { width, height: 640 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(10000);
+      page.setDefaultNavigationTimeout(60000);
+      const asked = [];
+      const rows = all.slice(0, 501).map((s, i) => ({
+        ...s, agent: "codex", id: "thread-" + i, title: "Task " + i, resume: "codex resume thread-" + i,
+        cwd: i === 500 ? "/work/other" : "/work/app", quota_interrupted: i === 0 || i === 500,
+      }));
+      const codex = { agent: "codex", name: "Codex", icon: "openai", count: rows.length, deletable: true };
+      await page.route("**/*", serve(lang, asked, (limit, offset) => {
+        const pending = asked.length === 1; // only the older file is still being read
+        const end = limit ? offset + limit : rows.length;
+        return {
+          agents: [codex], agent: "codex", sessions: rows.slice(offset, end), total: rows.length, more: end < rows.length,
+          quotaPending: pending || undefined, quotaInterrupted: pending ? 1 : rows.filter((s) => s.quota_interrupted).length || undefined,
+        };
+      }));
+      await page.goto("http://magpie.test/?view=providers");
+      const nav = (name) => page.locator(`#nav [data-view="${name}"]`).click();
+      await nav("sessions");
+      const view = page.locator("#view-sessions");
+      const filter = view.locator(".sm-quota-filter");
+      const tag = view.locator('.sm-sess[data-id="thread-0"] .sm-quota');
+      await tag.waitFor();
+      assert.equal(await tag.textContent(), lang === "zh" ? "额度中断" : "Stopped at quota limit");
+      assert.equal(await view.locator(".sm-quota").count(), 1);
+      await filter.filter({ hasText: "2" }).waitFor();
+      assert.equal(asked.at(-1).limit, 500);
+      await filter.locator("input").check();
+      await view.locator('.sm-sess[data-id="thread-500"] .sm-quota').waitFor();
+      assert.equal(asked.at(-1).limit, 0);
+      const ids = () => view.locator(".sm-sess").evaluateAll((list) => list.map((e) => e.dataset.id));
+      assert.deepEqual(await ids(), ["thread-0", "thread-500"]);
+      assert.ok(await filter.evaluate((e) => e.getBoundingClientRect().right <= innerWidth));
+      const search = view.locator(".sm-filter");
+      await search.fill("other");
+      await search.press("Enter");
+      assert.deepEqual(await ids(), ["thread-500"]);
+      await search.press("Escape");
+      assert.deepEqual(await ids(), ["thread-0", "thread-500"]);
+
+      // Both turns have since gone on. Opening the page again releases
+      // the filter and shows the ordinary rows without a tag.
+      await nav("providers");
+      rows[0].quota_interrupted = rows[500].quota_interrupted = false;
+      await nav("sessions");
+      await filter.waitFor({ state: "detached" });
+      await view.locator('.sm-sess[data-id="thread-1"]').waitFor();
+      assert.equal(await view.locator(".sm-quota").count(), 0);
+    });
+
     test(`${engine} ${lang}: older sessions are asked for as the reader goes on`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       t.after(() => browser.close());

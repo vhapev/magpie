@@ -194,6 +194,9 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			// first; More: there are rows after them
 			Total int  `json:"total"`
 			More  bool `json:"more,omitempty"`
+			// Count before paging: the affected thread can be on an older page.
+			QuotaInterrupted int  `json:"quotaInterrupted,omitempty"`
+			QuotaPending     bool `json:"quotaPending,omitempty"`
 		}{Reads: readsNow(), Agents: []manageAgentJSON{}, Sessions: []managedJSON{}, Terminal: runtime.GOOS == "darwin" && !isWeb(w),
 			Trash: trashJSON(looks), TrashDir: tilde(sessions.TrashDir()), Recorded: sessions.HasGatewayConversations()}
 		s := settings.Shared()
@@ -294,6 +297,12 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			}
 			rows := make([]row, 0, len(list)+len(gateway))
 			for _, s := range list {
+				if s.Agent == "codex" && s.Pending {
+					out.QuotaPending = true
+				}
+				if s.QuotaInterrupted {
+					out.QuotaInterrupted++
+				}
 				rows = append(rows, row{managedJSON: managedJSON{Managed: s}})
 			}
 			for i := range gateway {

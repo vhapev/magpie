@@ -13,6 +13,41 @@ import (
 	"github.com/yetone/magpie/internal/sessions"
 )
 
+// A quota interruption on a later page must make the filter available
+// on the first page without marking the newer conversation.
+func TestManageCountsCodexQuotaBeforePaging(t *testing.T) {
+	codex := filepath.Join(sandboxHome(t), ".codex")
+	t.Setenv("CODEX_HOME", codex)
+	sessions.Reset()
+	t.Cleanup(sessions.Reset)
+	at := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
+	writeCodexDetailsAPIRollout(t, codex, "older", at,
+		codexDetailsAPILine(t, at, "session_meta", map[string]string{"id": "older", "source": "cli"}),
+		codexDetailsAPILine(t, at, "event_msg", json.RawMessage(`{"type":"task_started","turn_id":"run"}`)),
+		codexDetailsAPILine(t, at, "event_msg", json.RawMessage(`{"type":"task_complete","turn_id":"run","error":{"codex_error_info":"usage_limit_exceeded"}}`)))
+	later := at.Add(time.Minute)
+	writeCodexDetailsAPIRollout(t, codex, "newer", later,
+		codexDetailsAPILine(t, later, "session_meta", map[string]string{"id": "newer", "source": "cli"}))
+
+	mux := http.NewServeMux()
+	sessionManageRoutes(mux, folderOnly{})
+	for offset, id := range []string{"newer", "older"} {
+		w := httptest.NewRecorder()
+		url := fmt.Sprintf("/api/sessions/manage?agent=codex&limit=1&offset=%d", offset)
+		mux.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		var page struct {
+			QuotaInterrupted int                `json:"quotaInterrupted"`
+			Sessions         []sessions.Session `json:"sessions"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if page.QuotaInterrupted != 1 || len(page.Sessions) != 1 || page.Sessions[0].ID != id || page.Sessions[0].QuotaInterrupted != (id == "older") {
+			t.Fatalf("offset %d: %s", offset, w.Body)
+		}
+	}
+}
+
 // The agent shown on the Sessions page counts conversations, as the
 // others in its picker do: a Codex subagent thread is part of the
 // conversation that spawned it, at any depth (shangyuan0818 on X: a

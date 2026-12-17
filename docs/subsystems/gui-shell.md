@@ -1583,7 +1583,16 @@ one folder each was 40 folders of one session each, folded under Other
 folders. They stand as one Draft sessions group after the projects, and a row's
 tooltip gives the folder it ran in (flandern1211_58540 on Discord, #5754;
 `sessions-zcode-drafts.test.cjs`).
-Checkboxes and the
+On Codex's tab, an [interrupted turn](gateway-sessions.md) has a
+“Stopped at quota limit” label. [`/api/sessions/manage`](../../internal/gui/sessions_manage.go)
+counts marked threads before paging (`quotaInterrupted`). While a Codex
+file awaits a full read (`quotaPending`), the page asks again even if the
+file is on a later page. When there are marks, a checkbox shows just
+those sessions across all pages and opens their folders. A text search
+narrows that list. The filter goes away with the last mark on refresh.
+See `sessions-manage-older.test.cjs`.
+
+Selection checkboxes and the
 Delete bar come only with Select, and Done lets the pick go. Relocate
 project and Delete all sessions are in a folder's ⋯ menu, shown on hover
 (always on a touch screen) and on a right-click. See

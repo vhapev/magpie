@@ -119,6 +119,8 @@ type CodexIdentity struct {
 // Session is one agent session.
 type Session struct {
 	ReadOnly bool `json:"read_only,omitempty"`
+	// Codex ended this thread's latest turn at its usage limit.
+	QuotaInterrupted bool `json:"quota_interrupted,omitempty"`
 	// Crew also saves reports with only assistant messages. Conversion
 	// needs a prompt, which the listing already counted.
 	crewHasPrompt bool
@@ -347,13 +349,15 @@ type AgentOnly struct {
 	Task     string     `json:"task,omitempty"`
 	TaskRead bool       `json:"task_read,omitempty"`
 	SubMeta  *ccSubMeta `json:"sub_meta,omitempty"`
+	// Codex's last turn in this rollout, including an unfinished turn.
+	CodexTurn *codexTurn `json:"codex_turn,omitempty"`
 	// WorkBuddy: the message last counted, read through lastMsg
 	*BuddyMsg
 }
 
 // none: o holds nothing (TestAgentOnlyNoneKnowsEveryField).
 func (o *AgentOnly) none() bool {
-	return o == nil || o.Task == "" && !o.TaskRead && o.SubMeta == nil && o.BuddyMsg == nil
+	return o == nil || o.Task == "" && !o.TaskRead && o.SubMeta == nil && o.CodexTurn == nil && o.BuddyMsg == nil
 }
 
 // noOnly is what only gives for a state with none: read, never written.
@@ -664,6 +668,10 @@ func (s *state) clone() *state {
 	c.Models = slices.Clone(s.Models)
 	if o := s.AgentOnly; o != nil {
 		co := *o
+		if o.CodexTurn != nil {
+			turn := *o.CodexTurn
+			co.CodexTurn = &turn
+		}
 		if o.BuddyMsg != nil {
 			m := *o.BuddyMsg
 			co.BuddyMsg = &m
@@ -1745,7 +1753,8 @@ func readsVersion(v int) bool { return v == cacheVersion || v == cacheBeforePeak
 // dim 1: the id the gateway keys its requests by, from its first prompt
 // (Convs, DimConv).
 // antigravity 4: the calls named by a response id, for listing-wide de-duplication.
-var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 4, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 1, "workbuddy-ai": 1, "codebuddy": 1, "claude": 1, "dim": 1}
+// codex 4: whether the latest turn ended at its usage limit.
+var parseVersions = map[string]int{"codex": 4, "zcode": 1, "dsh": 3, "antigravity": 4, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 1, "workbuddy-ai": 1, "codebuddy": 1, "claude": 1, "dim": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
@@ -2502,6 +2511,7 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 	s.ID = sessionID(fs)
 	s.Subs = subIDs(fs, s.ID)
 	var custom, named, first string
+	var turn codexTurn
 	var sharedUsage bool
 	models := map[string]*Model{}
 	var peaks map[string]Tokens
@@ -2509,6 +2519,16 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 		adjusted := f.m().antigravityUsage
 		sharedUsage = sharedUsage || adjusted != nil
 		st := cmp.Or(adjusted, cache[f.path])
+		if s.Agent == "codex" && f.main {
+			// Rollouts are in segment order. A pending read of a newer
+			// segment must not show an older interruption.
+			if current(f, parsed(f.path)) {
+				turn = turn.followedBy(st.only().CodexTurn)
+			} else {
+				turn = codexTurn{}
+			}
+			s.QuotaInterrupted = turn.Quota
+		}
 		if st == nil {
 			continue
 		}
@@ -2580,6 +2600,9 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 		custom = orcaTitle(s.Agent, s.ID).over(custom)
 	}
 	s.Title = cmp.Or(custom, named, s.Title, first)
+	if s.QuotaInterrupted && s.Title == "" {
+		s.Title = turn.Goal
+	}
 	// in the models' order: summed in the map's, the cost came out a last
 	// digit apart from read to read, and the session's row read as changed
 	for _, name := range slices.Sorted(maps.Keys(models)) {

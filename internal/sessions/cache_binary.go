@@ -142,13 +142,14 @@ func appendJSON(b []byte, v any) ([]byte, error) {
 }
 
 // moreBlob is a state's stMore record: its StateMore, and its
-// AgentOnly's subagent fields under the keys they had in StateMore, so a
+// AgentOnly's Codex turn and subagent fields under their JSON keys, so a
 // cache reads the same before and after they moved.
 type moreBlob struct {
 	*StateMore
-	Task     string     `json:"task,omitempty"`
-	TaskRead bool       `json:"task_read,omitempty"`
-	SubMeta  *ccSubMeta `json:"sub_meta,omitempty"`
+	Task      string     `json:"task,omitempty"`
+	TaskRead  bool       `json:"task_read,omitempty"`
+	SubMeta   *ccSubMeta `json:"sub_meta,omitempty"`
+	CodexTurn *codexTurn `json:"codex_turn,omitempty"`
 }
 
 // appendBinary is st in the binary form. Every field the JSON form kept is
@@ -171,7 +172,7 @@ func (st *state) appendBinary(b []byte) ([]byte, error) {
 		flags |= stCodexIdentity
 	}
 	o := st.only()
-	if st.StateMore != nil || o.Task != "" || o.TaskRead || o.SubMeta != nil {
+	if st.StateMore != nil || o.Task != "" || o.TaskRead || o.SubMeta != nil || o.CodexTurn != nil {
 		flags |= stMore
 	}
 	if slices.ContainsFunc(st.Days, func(e entry[*day]) bool { return e.v != nil && e.v.Peaks != nil }) {
@@ -242,7 +243,7 @@ func (st *state) appendBinary(b []byte) ([]byte, error) {
 		}
 	}
 	if flags&stMore != 0 {
-		if b, err = appendJSON(b, moreBlob{st.StateMore, o.Task, o.TaskRead, o.SubMeta}); err != nil {
+		if b, err = appendJSON(b, moreBlob{st.StateMore, o.Task, o.TaskRead, o.SubMeta, o.CodexTurn}); err != nil {
 			return nil, err
 		}
 	}
@@ -456,9 +457,10 @@ func (r *reader) state() *state {
 		if !m.StateMore.zero() {
 			st.StateMore = m.StateMore
 		}
-		if m.Task != "" || m.TaskRead || m.SubMeta != nil {
+		if m.Task != "" || m.TaskRead || m.SubMeta != nil || m.CodexTurn != nil {
 			o := st.ownOnly()
 			o.Task, o.TaskRead, o.SubMeta = m.Task, m.TaskRead, m.SubMeta
+			o.CodexTurn = m.CodexTurn
 		}
 	}
 	if flags >= stPeaks<<1 || len(r.b) > 0 {
